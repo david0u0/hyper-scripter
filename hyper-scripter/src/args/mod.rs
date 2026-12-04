@@ -8,7 +8,9 @@ use crate::script_type::{ScriptFullType, ScriptType};
 use crate::tag::TagSelector;
 use crate::to_display_args;
 use crate::Either;
-use clap::{CommandFactory, Error as ClapError, Parser, ValueEnum};
+use clap::{
+    error::ErrorKind as ClapErrorKind, CommandFactory, Error as ClapError, Parser, ValueEnum,
+};
 use serde::Serialize;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -546,11 +548,18 @@ where
     log::debug!("handle_maybe_run: {iter:?}");
     match Root::try_parse_from(iter.iter()) {
         Err(err) => {
+            log::info!("參數解析失敗 {:?}: {err}", err.kind());
+            match err.kind() {
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion => return Err(err),
+                _ => (),
+            }
+
+            // Check if it's something like `hs --dummy`. If not, raise the error.
             let first_non_base = iter.non_base_iter().next();
             if first_non_base.map(|x| x.starts_with("-")) != Some(true) {
                 return Err(err);
             }
-            log::info!("參數解析失敗 {err}，加上 run 再解析一次");
+            log::info!("參數解析失敗，加上 run 再解析一次");
         }
         Ok(Root {
             subcmd: Some(Subs::Other(_)),
@@ -667,7 +676,7 @@ pub fn handle_args(args: Vec<String>) -> Result<ArgsResult> {
 #[cfg(test)]
 mod test {
     use super::*;
-    fn try_build_args(args: &str) -> std::result::Result<Root, ClapError> {
+    fn try_build_args(args: &str) -> Result<Root, ClapError> {
         let v: Vec<_> = std::iter::once("hs")
             .chain(args.split(' '))
             .map(|s| s.to_owned())
@@ -949,5 +958,18 @@ mod test {
         let arg = build_args("run x -- --repeat 1 --");
         assert!(is_args_eq(&arg, &build_args("-- x -- --repeat 1 --")));
         assert!(is_args_eq(&arg, &build_args("x -- --repeat 1 --")));
+    }
+
+    #[test]
+    fn test_help_version() {
+        // c20f2e34a006f965db9ef374e30416e99db7b689 弄壞了 `hs -V` 和 `hs --help`
+        assert!(is_args_eq(&build_args("-p"), &build_args("run -p")));
+
+        let kind = try_build_args("--help").unwrap_err().kind();
+        assert_eq!(ClapErrorKind::DisplayHelp, kind);
+        let kind = try_build_args("-V").unwrap_err().kind();
+        assert_eq!(ClapErrorKind::DisplayVersion, kind);
+        let kind = try_build_args("--xyz").unwrap_err().kind();
+        assert_eq!(ClapErrorKind::UnknownArgument, kind);
     }
 }
